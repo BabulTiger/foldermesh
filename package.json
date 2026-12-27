@@ -1,0 +1,44 @@
+{
+  "name": "foldermesh-mcp",
+  "version": "1.0.0",
+  "description": "foldermesh — parallel folder-worker MCP server: give every project folder its own worker agent, all folders built at the same time in the same chat, each worker exits when its folder is done. Zero dependencies.",
+  "license": "MIT",
+  "author": "babultiger",
+  "type": "commonjs",
+  "main": "src/server.cjs",
+  "bin": {
+    "foldermesh": "bin/foldermesh.cjs"
+  },
+  "files": [
+    "src/",
+    "bin/",
+    "docs/",
+    "scripts/",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "start": "node src/server.cjs",
+    "serve": "node src/server.cjs",
+    "selftest": "node scripts/selftest.cjs",
+    "test": "node scripts/selftest.cjs",
+    "smoke": "node scripts/mcp-smoke.cjs",
+    "demo": "node scripts/demo.cjs",
+    "verify": "node scripts/selftest.cjs --full"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "parallel",
+    "folders",
+    "multi-agent",
+    "code-generation",
+    "scaffold",
+    "agent-tools",
+    "always-on"
+  ]
+}
