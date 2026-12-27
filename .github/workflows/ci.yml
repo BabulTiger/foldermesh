@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: selftest (offline: mock workers + MCP stdio roundtrip)
+      - name: "selftest (offline: mock workers + MCP stdio roundtrip)"
         run: node scripts/selftest.cjs
-      - name: mcp smoke (standalone)
+      - name: "mcp smoke (standalone)"
         run: node scripts/mcp-smoke.cjs "${{ runner.temp }}/fm-smoke"
