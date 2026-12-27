@@ -1,74 +1,53 @@
-# foldermesh — architecture
-
-## Flow
+# foldermesh 2.0 — Architecture
 
 ```
-MCP client (agent, same chat/session)
-   │  JSON-RPC over stdio (newline-delimited)
-   ▼
-src/server.cjs ── tools: fm_plan fm_run fm_wait fm_status fm_verify fm_cancel fm_health fm_guide
-   │
-   ├─ planner.cjs ── plan.json { folders:[{folder, brief}], contract, goal }
-   │
-   └─ runner.cjs ── startRun() → spawns ONE child per folder (worker.cjs) concurrently
-         │            state.json after every transition
-         │            waitRun() resolves when every worker has exited
-         ▼
-   worker.cjs (N processes, parallel)
-         ├─ mock: writes index.js + README.md + meta.json (deterministic)
-         └─ api : llm.cjs chat → parse.cjs ===FILE: path=== blocks → path guard (within own folder)
-                  → syntax pre-check (node --check / JSON.parse) → write files → result.json → exit
-   │
-   ▼
-verify.cjs ── gates: coverage · ownership · files-on-disk/non-empty · syntax
+                 ┌──────────────────────── fm_plan (planner.cjs) ───────────────────────┐
+ goal + folders →│ task graph: folder, brief, role, dependsOn, priority, maxFiles        │→ .foldermesh/plan.json
+                 │ validateGraph(): unknown deps dropped, cycles rejected                 │
+                 └───────────────────────────────────────────────────────────────────────┘
+                                              │
+ fm_run ───────────► runner.cjs (task graph scheduler, run lock, retries, stall watchdog)
+                       │  one child process per ready folder (dependsOn done), priority-first
+                       ▼
+                   worker.cjs ──► ratelimit.cjs (shared cross-process gate) ──► llm.cjs (streaming, 429 cooldown, fallback)
+                       │                                                        │
+                       │◄── SSE deltas / finish_reason ─────────────────────────┘
+                       ├── parse.cjs  (===FILE=== | <file> | heading | fenced path)
+                       ├── validate.cjs (JS/JSON/Python/Rust/Shell pre-write)
+                       ├── backup original → atomic write (util.cjs) → sha256
+                       └── result.json + progress.json + heartbeat/stdout events
+                       ▼
+                   events.jsonl + state.json + metrics (wallMs, speedup, tokens, cost, retries)
+                                              │
+ fm_wait / fm_status ◄────────────────────────┤
+ fm_verify ──► verify.cjs: coverage | ownership | files | syntax | references | secrets | quality | tests
+ fm_fix    ──► verify → attribute issues to folders → re-run with feedback → verify
+ fm_report ──► metrics + events + per-worker attempts
+ fm_recover──► re-queue workers left running/queued in state.json and continue
+ fm_doctor ──► environment diagnosis (doctor.cjs)
 ```
 
-## Module map
+## Files
 
 | File | Role |
 | --- | --- |
-| `src/server.cjs` | MCP stdio server (initialize, tools/list, tools/call, ping). Holds in-memory runs + GUIDE instructions. |
-| `src/planner.cjs` | Builds the folder plan + briefs (+ optional LLM-suggested folders/briefs/contract). |
-| `src/runner.cjs` | Parallel scheduler: concurrency limit, spawn, log capture, timeout, cancel, state persistence, waiters. |
-| `src/worker.cjs` | One folder = one process. `api` (LLM) or `mock`. Writes inside its folder only, exits naturally (no `process.exit()` → avoids Windows libuv UV_HANDLE_CLOSING crash). |
-| `src/parse.cjs` | Tolerant parser for LLM file blocks (`===FILE: path===` … next marker / `===END===`; code-fence unwrap; `### FILE:` fallback). |
-| `src/llm.cjs` | Zero-dep OpenAI-compatible client: provider presets, env keys, timeout, retries with backoff, model fallback chain, `finish_reason`. |
-| `src/verify.cjs` | Four verification gates over a finished run. |
-| `src/util.cjs` | Path containment (`within`), folder/path cleaners, atomic JSON write, ids. |
-| `bin/foldermesh.cjs` | CLI parity with MCP tools. |
+| `src/server.cjs` | MCP stdio server, 12 tools, input validation, crash-safe logging |
+| `src/planner.cjs` | task graph build + validation (cycles, unknown deps, roles, auto-contract) |
+| `src/runner.cjs` | scheduler, spawn/timeout/stall/retry/cancel, run lock, recovery, events, metrics, report |
+| `src/worker.cjs` | one folder: prompt (context + role), streaming call, parse, validate, backup, atomic write, progress |
+| `src/llm.cjs` | OpenAI-compatible client: limiter, retries, Retry-After, model cooldown, SSE streaming, usage/cost |
+| `src/ratelimit.cjs` | shared cross-process gate + adaptive cap + cooldown |
+| `src/validate.cjs` | shared language-aware content validator |
+| `src/parse.cjs` | tolerant multi-format file block parser |
+| `src/verify.cjs` | 8 verification gates + structured issues/warnings/timings |
+| `src/doctor.cjs` | `health()` + `doctor()` diagnosis (side-effect free) |
+| `src/util.cjs` | atomic writes, locks, hashing, JSONL, retry math, path guards |
 
-## Concurrency model
+## Key invariants
 
-- `parallel` = number of workers allowed to run at the same time. Default = number of planned folders (up to 64). If `folders > parallel`, remaining workers stay `queued` and start as slots free.
-- Each worker is an independent OS process — a crash or timeout in one folder does not affect others.
-- Wall time ≈ max(worker times) + scheduling overhead; sum of worker times is reported for a speedup ratio.
-
-## Worker protocol
-
-`job.json`:
-```json
-{
-  "runId": "run-...", "runDir": "...", "root": "...",
-  "folder": "src/api", "brief": "...", "goal": "...",
-  "spec": "...", "contract": "...", "mode": "api",
-  "model": null, "maxFiles": 4, "timeoutMs": 180000
-}
-```
-
-Worker stdout is JSON lines: `{"type":"log"|"result"|"error","folder":"src/api","t":123,"message":"..."}`.
-Final result goes to `workers/<slug>.result.json`: `{ ok, mode, model, usage, truncated, files:[{path,bytes}], violations:[...], error }`.
-Exit code: 0 when `ok:true`, 1 otherwise.
-
-## Safety / ownership
-
-- `util.cleanFolderName` and `util.cleanRelPath` reject absolute paths, `..`, and illegal characters.
-- Worker resolves every output file against its own folder and rejects anything outside (`within()`).
-- Verify gate re-checks that every reported file lives inside a planned folder.
-- Worker pre-validates syntax **before writing** — broken/truncated code is dropped and reported as a violation (not written).
-- Server never prints API keys; `fm_health` reports only presence.
-
-## Idempotency / recovery
-
-- `plan.json` is updated with per-folder status + file counts after each run.
-- Re-run only failed folders: `fm_run { root, only: ["src/ui"] }` (uses the same plan).
-- If the MCP server restarts, `fm_status`/`fm_verify` fall back to `runs/<runId>/state.json` on disk; active runs are lost with the process (workers continue independently until they exit, and their result files remain).
+1. A worker writes only inside its own folder (`cleanRelPath` + `within` double check) and never outside root.
+2. All shared state is written atomically (tmp + rename) under a file lock when read-modify-written.
+3. One active run per root; the lock records pid; dead pids are auto-cleared.
+4. Worker slots are leased in the limiter (default 120 s, renewed per call) and pruned when the pid is dead.
+5. Verify always runs against files on disk (not only the run record).
+6. Every event is appended to `events.jsonl`; metrics are derived from state, never hard-coded.

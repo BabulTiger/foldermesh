@@ -24,7 +24,10 @@ async function main() {
   foldermesh run <root> [--worker api|mock] [--parallel N] [--timeout 180000] [--only "a,b"]
   foldermesh wait <root> [--run <runId>] [--timeout 600000]
   foldermesh status <root> [--run <runId>]
-  foldermesh verify <root> [--run <runId>]
+  foldermesh verify <root> [--run <runId>] [--test "<cmd>"]
+  foldermesh report <root> [--run <runId>] [--list]
+  foldermesh recover <root> [--run <runId>] [--wait]
+  foldermesh doctor [root]
   foldermesh health
   foldermesh demo [dir]                    offline mock demo (6 folders, proves parallel + auto-close)
 
@@ -65,9 +68,26 @@ Provider keys auto-detected: NVIDIA_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY,
   }
   if (cmd === 'status') { console.log(JSON.stringify(runner.status(root, arg('--run')), null, 2)); return; }
   if (cmd === 'verify') {
-    const v = verifyRun({ root, runId: arg('--run') });
+    const v = verifyRun({ root, runId: arg('--run'), testCommand: arg('--test') });
     console.log(JSON.stringify(v, null, 2));
     process.exitCode = v.passed ? 0 : 1;
+    return;
+  }
+  if (cmd === 'report') {
+    if (has('--list')) { console.log(JSON.stringify(runner.listRuns(root, 20), null, 2)); return; }
+    console.log(JSON.stringify(runner.report(root, arg('--run')), null, 2));
+    return;
+  }
+  if (cmd === 'recover') {
+    const r = runner.recoverRun(root, arg('--run'));
+    if (has('--wait')) { const res = await runner.waitRun(root, r.runId, 900000); console.log(JSON.stringify({ recovered: r.recovered, requeued: r.requeued, ...runner.collectRun(root, res.runId) }, null, 2)); process.exitCode = res.ok ? 0 : 1; }
+    else console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  if (cmd === 'doctor') {
+    // doctor without requiring the server module side-effects: reuse server's doctor via lazy require
+    const { doctor } = require('../src/doctor.cjs');
+    console.log(JSON.stringify(doctor(process.argv[3] && !process.argv[3].startsWith('--') ? path.resolve(process.argv[3]) : undefined), null, 2));
     return;
   }
   if (cmd === 'demo') {

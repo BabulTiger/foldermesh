@@ -2,6 +2,7 @@ node_modules/
 .foldermesh/
 examples/real-run/.foldermesh/
 examples/real-run/notes.json
+research/
 *.log
 *.tmp
 .DS_Store

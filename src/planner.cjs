@@ -1,23 +1,47 @@
 'use strict';
 /**
- * foldermesh/planner.cjs — turns a goal + folder list into a per-folder plan.
- * Every folder becomes one independent task: { folder, brief }.
- * Folders come from: explicit list → auto-discovered top-level dirs → LLM suggestion → default scaffold.
+ * foldermesh/planner.cjs (v2.0) — turns a goal + folder list into a task graph.
+ * Every folder becomes one task: { folder, brief, role, dependsOn, priority }.
+ * Folders come from: explicit list → auto-discovered dirs/workspaces → LLM suggestion → default scaffold.
+ * The graph is validated: unknown dependencies are dropped with a warning, cycles are rejected.
  */
 const fs = require('fs');
 const path = require('path');
 const U = require('./util.cjs');
 const llm = require('./llm.cjs');
 
-const RESERVED = new Set(['.git', '.foldermesh', 'node_modules', 'dist', 'build', 'coverage', '.next', '.cache', '.venv', 'venv']);
+const RESERVED = new Set(['.git', '.foldermesh', 'node_modules', 'dist', 'build', 'coverage', '.next', '.cache', '.venv', 'venv', 'research', '__pycache__', '.turbo']);
 const DEFAULT_FOLDERS = ['src', 'tests', 'docs', 'config'];
+const ROLES = ['coder', 'tester', 'reviewer', 'docs', 'config'];
+const WORKSPACE_PARENTS = ['packages', 'apps', 'services', 'libs'];
+
+function inferRole(folder, explicit) {
+  if (explicit && ROLES.includes(explicit)) return explicit;
+  const f = String(folder).toLowerCase();
+  const last = f.split('/').pop();
+  if (/(^|\/)(tests?|spec|__tests__|e2e)(\/|$)/.test(f) || /\.(test|spec)$/.test(last)) return 'tester';
+  if (/(^|\/)docs?(\/|$)/.test(f) || last === 'readme') return 'docs';
+  if (/(^|\/)(config|configs|\.github|infra|deploy|ci)(\/|$)/.test(f)) return 'config';
+  if (/(^|\/)review/.test(f)) return 'reviewer';
+  return 'coder';
+}
 
 function discoverFolders(root) {
+  const out = [];
   try {
-    return fs.readdirSync(root, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && !RESERVED.has(d.name) && !d.name.startsWith('.'))
-      .map((d) => d.name).sort();
-  } catch { return []; }
+    for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!d.isDirectory() || RESERVED.has(d.name) || d.name.startsWith('.')) continue;
+      out.push(d.name);
+      if (WORKSPACE_PARENTS.includes(d.name)) {
+        try {
+          for (const w of fs.readdirSync(path.join(root, d.name), { withFileTypes: true })) {
+            if (w.isDirectory() && !RESERVED.has(w.name) && !w.name.startsWith('.')) out.push(d.name + '/' + w.name);
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  return out.sort();
 }
 
 function heuristicBrief(folder, goal) {
@@ -30,13 +54,49 @@ function normalizeFolders(rawFolders) {
   const seen = new Set();
   for (const item of rawFolders || []) {
     const isObj = item && typeof item === 'object';
-    const name = U.cleanFolderName(isObj ? item.folder || item.name : item);
-    if (!name) continue;
-    if (seen.has(name)) continue;
+    let name = '';
+    try { name = U.cleanFolderName(isObj ? (item.folder || item.name) : item); } catch { continue; }
+    if (!name || seen.has(name)) continue;
     seen.add(name);
-    out.push({ folder: name, brief: isObj && item.brief ? String(item.brief).trim() : '' });
+    const deps = Array.isArray(isObj && item.dependsOn) ? item.dependsOn : (typeof (isObj && item.dependsOn) === 'string' ? [item.dependsOn] : []);
+    out.push({
+      folder: name,
+      brief: isObj && item.brief ? String(item.brief).trim() : '',
+      role: inferRole(name, isObj && item.role),
+      dependsOn: deps.map((d) => String(d || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')).filter(Boolean).filter((d) => d !== name),
+      priority: isObj && Number.isFinite(Number(item.priority)) ? Number(item.priority) : 0,
+      maxFiles: isObj && item.maxFiles ? U.clampInt(item.maxFiles, 1, 24, 8) : null,
+    });
   }
   return out;
+}
+
+/** Validate dependency graph: drop unknown deps (warnings), reject cycles (throws). */
+function validateGraph(list) {
+  const warnings = [];
+  const names = new Set(list.map((f) => f.folder));
+  for (const f of list) {
+    const unknown = f.dependsOn.filter((d) => !names.has(d));
+    if (unknown.length) warnings.push(`${f.folder}: ignored unknown dependsOn ${JSON.stringify(unknown)}`);
+    f.dependsOn = f.dependsOn.filter((d) => names.has(d));
+  }
+  // DFS cycle detection
+  const state = new Map(); // 0 unvisited, 1 visiting, 2 done
+  const stack = [];
+  const visit = (name, trail) => {
+    state.set(name, 1); stack.push(name);
+    const f = list.find((x) => x.folder === name);
+    for (const d of (f ? f.dependsOn : [])) {
+      if (state.get(d) === 1) {
+        const cycle = trail.concat(name, d);
+        throw new Error('dependency cycle detected: ' + cycle.join(' → '));
+      }
+      if (!state.get(d)) visit(d, trail.concat(name));
+    }
+    state.set(name, 2); stack.pop();
+  };
+  for (const f of list) if (!state.get(f.folder)) visit(f.folder, []);
+  return warnings;
 }
 
 function parseJsonLoose(text) {
@@ -73,9 +133,17 @@ async function askBriefsFromLLM(goal, folders, model) {
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 }
 
+function autoContract(list) {
+  const lines = ['Shared interface contract (auto-generated, edit or pass contract to override):'];
+  for (const f of list) lines.push(`- ${f.folder} [${f.role}]${f.dependsOn.length ? ' depends on ' + f.dependsOn.join(', ') : ''}`);
+  lines.push('- Every folder exports its public API from its README.md "Exports" section.');
+  lines.push('- No folder writes outside its own directory.');
+  return lines.join('\n');
+}
+
 /**
- * buildPlan({root, goal, folders?, mode?, model?, maxFolders?})
- * mode: "auto" (default) → use LLM when configured + available, else heuristic; "heuristic" → never call LLM; "llm" → require LLM.
+ * buildPlan({root, goal, folders?, mode?, model?, maxFolders?, contract?, dependsOn?})
+ * mode: "auto" (LLM when configured) | "heuristic" (never call LLM) | "llm" (require LLM)
  */
 async function buildPlan(opts = {}) {
   const root = path.resolve(String(opts.root || process.cwd()));
@@ -89,23 +157,30 @@ async function buildPlan(opts = {}) {
 
   let source;
   let list = normalizeFolders(opts.folders);
-  if (list.length) {
-    source = 'explicit';
-  } else {
+  if (list.length) source = 'explicit';
+  else {
     const found = discoverFolders(root);
-    if (found.length) { list = found.map((f) => ({ folder: f, brief: '' })); source = 'discovered'; }
+    if (found.length) { list = normalizeFolders(found); source = 'discovered'; }
     else if (canLLM && goal) {
-      try { const asked = await askFoldersFromLLM(goal, opts.model); if (asked && asked.length) { list = normalizeFolders(asked); source = 'llm'; } } catch (e) { source = 'llm-failed:' + e.message.slice(0, 120); }
+      try { const asked = await askFoldersFromLLM(goal, opts.model); if (asked && asked.length) { list = normalizeFolders(asked); source = 'llm'; } } catch (e) { source = 'llm-failed:' + String(e.message || '').slice(0, 120); }
     }
-    if (!list.length) { list = DEFAULT_FOLDERS.map((f) => ({ folder: f, brief: '' })); source = 'default'; }
+    if (!list.length) { list = normalizeFolders(DEFAULT_FOLDERS); source = 'default'; }
   }
   if (list.length > maxFolders) list = list.slice(0, maxFolders);
 
-  // briefs
+  // optional top-level dependsOn map: { "tests": ["src/api"] }
+  if (opts.dependsOn && typeof opts.dependsOn === 'object') {
+    for (const f of list) {
+      const d = opts.dependsOn[f.folder];
+      if (d) f.dependsOn = [].concat(d).map(String);
+    }
+  }
+  const warnings = validateGraph(list);
+
   const needBrief = list.filter((f) => !f.brief);
   let llmBriefs = {};
   if (needBrief.length && canLLM && goal) {
-    try { llmBriefs = await askBriefsFromLLM(goal, list, opts.model); } catch (e) { llmBriefs = {}; }
+    try { llmBriefs = await askBriefsFromLLM(goal, list, opts.model); } catch { llmBriefs = {}; }
   }
   for (const f of list) {
     if (!f.brief) {
@@ -114,7 +189,6 @@ async function buildPlan(opts = {}) {
     }
   }
 
-  // Optional shared contract: every worker must follow the same interfaces/exports.
   let contract = opts.contract ? String(opts.contract).trim() : '';
   if (!contract && canLLM && goal && mode !== 'heuristic') {
     try {
@@ -123,21 +197,25 @@ async function buildPlan(opts = {}) {
         { role: 'user', content: `Project goal: ${goal}\nFolders: ${JSON.stringify(list.map((f) => f.folder))}\nWrite the shared contract now.` },
       ], { model: opts.model, maxTokens: 500, timeoutMs: 60000, retries: 1 });
       contract = String(reply.text || '').trim().slice(0, 1800);
-    } catch (e) { contract = ''; }
+    } catch { contract = ''; }
   }
+  if (!contract) contract = autoContract(list);
 
   const plan = {
     planId: U.uid('plan'),
-    root, goal, mode, source,
-    contract,
+    version: 2,
+    root, goal, mode, source, contract, warnings,
     createdAt: U.nowIso(),
-    folders: list.map((f) => ({ folder: f.folder, brief: f.brief, status: 'pending' })),
+    folders: list.map((f) => ({
+      folder: f.folder, brief: f.brief, role: f.role, dependsOn: f.dependsOn, priority: f.priority,
+      maxFiles: f.maxFiles, status: 'pending',
+    })),
   };
   plan.count = plan.folders.length;
   const fmDir = path.join(root, '.foldermesh');
   U.ensureDir(fmDir);
   U.writeJsonAtomic(path.join(fmDir, 'plan.json'), plan);
-  if (contract) { try { fs.writeFileSync(path.join(fmDir, 'CONTRACT.md'), contract + '\n', 'utf8'); } catch {} }
+  if (contract) { try { U.writeFileAtomic(path.join(fmDir, 'CONTRACT.md'), contract + '\n'); } catch {} }
   return plan;
 }
 
@@ -145,4 +223,4 @@ function loadPlan(root) {
   return U.readJson(path.join(path.resolve(root), '.foldermesh', 'plan.json'), null);
 }
 
-module.exports = { buildPlan, loadPlan, discoverFolders, heuristicBrief, normalizeFolders, parseJsonLoose, DEFAULT_FOLDERS };
+module.exports = { buildPlan, loadPlan, discoverFolders, heuristicBrief, normalizeFolders, validateGraph, parseJsonLoose, inferRole, DEFAULT_FOLDERS, ROLES };

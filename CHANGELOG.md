@@ -1,5 +1,50 @@
 # Changelog
 
+## 2.0.0 — 2026-12-27 (production upgrade)
+
+Researched against 10,999 harvested pages (10,500 MDN + 499 MCP spec / Node.js / JSON-RPC / TS / test-tool docs). 74/74 selftest checks incl. real LLM run.
+
+**New tools (12 total)**
+- `fm_report` — run metrics (wallMs, speedup, tokens, cost, retries, rate-limited workers), per-worker attempts/errors, event timeline, `list` of recent runs.
+- `fm_recover` — resume a crashed/interrupted run from disk state (re-queues workers left running/queued).
+- `fm_doctor` — environment diagnosis: provider, checkers, root writable, plan, latest run, run lock, limiter, recent server errors.
+
+**Scheduling (`src/runner.cjs`, `src/planner.cjs`)**
+- Task graph: folders accept `dependsOn`, `role` (coder/tester/reviewer/docs/config), `priority`, `maxFiles`. Top-level `dependsOn` map in `fm_plan`. Cycles rejected with the cycle path; unknown deps dropped with a warning.
+- Dependents wait for upstream `done`; upstream failure marks dependents `blocked` (recursively). Queue is priority-ordered.
+- Retries: `maxAttempts` (default 2 api / 1 mock, max 5) with exponential backoff + full jitter; attempt history and job file per attempt.
+- Stall detection (`stallMs`): kills workers that emit no heartbeat/stdout activity.
+- Run lock (`.foldermesh/runtime/run.lock`): one active run per root, stale locks auto-broken.
+- Tree kill on cancel (Windows `taskkill /T /F`, POSIX SIGTERM → SIGKILL).
+- Structured `events.jsonl`, aggregated `metrics`, `report()`, `listRuns()`.
+
+**Shared LLM gate (`src/ratelimit.cjs`, `src/llm.cjs`)**
+- Cross-process limiter in `.foldermesh/runtime/llm-limiter.json`: max concurrent requests (`rateMax` 8 default, env `FM_RATE_MAX`), minimum gap (`rateIntervalMs`), lease expiry, dead-pid pruning.
+- HTTP 429 → cooldown for ALL workers (Retry-After respected) + adaptive cap halves; 4-success streak restores cap.
+- Per-model cooldown after fatal errors (`.foldermesh/model-health.json`), model fallback chain, streaming (SSE) with `onDelta`, normalized usage + cost estimate table, AbortController timeouts.
+
+**Worker (`src/worker.cjs`)**
+- Heartbeat events every `heartbeatMs`, streaming progress events, `progress.json` after every round (crash-safe).
+- Prompt now inlines the folder's existing file content, upstream dependency summaries and role-specific rules.
+- Atomic writes + backups of overwritten files + sha256 per file; unchanged files skipped.
+- Pre-write validation through shared `src/validate.cjs` (JS/JSON/Python/Rust/Shell).
+- Parser v2 (`src/parse.cjs`): `===FILE===`, `<file path>`, headings, fenced blocks with `path=`/`title=`; duplicates keep last; size guard.
+
+**Verification (`src/verify.cjs`)**
+- ESM-aware reference gate (import/export-from, dynamic import, require, Python relative) with extension/index resolution.
+- Secrets scan (redacted issues, placeholder-aware) — fails the gate.
+- Quality warnings (TODO/FIXME/not implemented), optional `testCommand` gate, structured `issueDetails`, per-gate timings, no-run returns structured FAIL instead of throwing.
+
+**Fixed**
+- `maybeFinish` always set status 'finished' (dead ternary).
+- `verify` crashed when no run existed.
+- `collectRun` disk fallback mis-attributed nested folder paths.
+- Missing `WATER_LEVEL`-class export bugs (see openworld) unrelated; here: `snapshot()` dropped usage/metrics/attempts.
+- `fm_run` with missing root silently used cwd — now requires `root`.
+
+**Tests**
+- selftest 42 → **72 checks** (74 with `--full` real LLM): parser v2, dependency order/blocked/cycle, retries, limiter (cap/cooldown/restore), recovery, ESM refs, secrets, quality, tests gate, locks, atomic write, run lock, report, doctor, health, 12-tool MCP roundtrip.
+
 ## Unreleased — fm_bulk removed
 
 - Removed the `fm_bulk` tool and its implementation: `src/bulk.cjs` + `src/codegen/` + MCP tool entry/guide line + `npm run bulk` script.

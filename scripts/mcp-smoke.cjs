@@ -41,7 +41,7 @@ const assert = (cond, msg) => { if (!cond) { console.error('SMOKE FAIL:', msg); 
 
   const list = await rpc('tools/list', {});
   const names = (list.result.tools || []).map((t) => t.name);
-  assert(names.length === 9 && ['fm_plan', 'fm_run', 'fm_wait', 'fm_verify', 'fm_status', 'fm_cancel', 'fm_health', 'fm_guide', 'fm_fix'].every((n) => names.includes(n)) && !names.includes('fm_bulk'), 'tools/list → 9 foldermesh tools (no fm_bulk)');
+  assert(names.length === 12 && ['fm_plan', 'fm_run', 'fm_wait', 'fm_verify', 'fm_status', 'fm_cancel', 'fm_health', 'fm_guide', 'fm_fix', 'fm_report', 'fm_recover', 'fm_doctor'].every((n) => names.includes(n)) && !names.includes('fm_bulk'), 'tools/list → 12 foldermesh tools (v2.0, no fm_bulk)');
 
   const g = await call('fm_guide', {});
   assert(g.text.includes('ALWAYS-ON') && g.text.includes('fm_verify'), 'fm_guide returns always-on contract');
@@ -73,6 +73,13 @@ const assert = (cond, msg) => { if (!cond) { console.error('SMOKE FAIL:', msg); 
   assert(fix.parsed && fix.parsed.passed === true && fix.parsed.rounds === 1, 'fm_fix → healed in 1 round, verify PASS');
 
   await call('fm_cancel', { root });
+  // v2.0: doctor + report
+  const doc = await call('fm_doctor', { root });
+  assert(doc.parsed && Array.isArray(doc.parsed.checks) && doc.parsed.checks.some((c) => c.name === 'plan present' && c.ok), 'fm_doctor → checks (plan present)');
+  const rep = await call('fm_report', { root, runId: run.parsed.runId });
+  assert(rep.parsed && rep.parsed.metrics && Array.isArray(rep.parsed.events) && rep.parsed.events.length >= 3, 'fm_report → metrics + events');
+  const rec = await call('fm_recover', { root });
+  assert(rec.parsed && (rec.parsed.recovered === false || rec.parsed.recovered === true), 'fm_recover → responds on finished run');
   // unknown tool → isError
   const bad = await call('fm_nope', {});
   assert(bad.isError === true, 'unknown tool → isError');
