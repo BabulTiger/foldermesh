@@ -41,7 +41,7 @@ const assert = (cond, msg) => { if (!cond) { console.error('SMOKE FAIL:', msg); 
 
   const list = await rpc('tools/list', {});
   const names = (list.result.tools || []).map((t) => t.name);
-  assert(names.length === 10 && ['fm_plan', 'fm_run', 'fm_wait', 'fm_verify', 'fm_status', 'fm_cancel', 'fm_health', 'fm_guide', 'fm_fix', 'fm_bulk'].every((n) => names.includes(n)), 'tools/list → 10 foldermesh tools');
+  assert(names.length === 9 && ['fm_plan', 'fm_run', 'fm_wait', 'fm_verify', 'fm_status', 'fm_cancel', 'fm_health', 'fm_guide', 'fm_fix'].every((n) => names.includes(n)) && !names.includes('fm_bulk'), 'tools/list → 9 foldermesh tools (no fm_bulk)');
 
   const g = await call('fm_guide', {});
   assert(g.text.includes('ALWAYS-ON') && g.text.includes('fm_verify'), 'fm_guide returns always-on contract');
@@ -71,11 +71,6 @@ const assert = (cond, msg) => { if (!cond) { console.error('SMOKE FAIL:', msg); 
   assert(verBad.parsed && verBad.parsed.passed === false && verBad.parsed.gates.syntax.passed === false, 'fm_verify → FAIL on broken JS (negative)');
   const fix = await call('fm_fix', { root, worker: 'mock', maxRounds: 1, waitMs: 15000 });
   assert(fix.parsed && fix.parsed.passed === true && fix.parsed.rounds === 1, 'fm_fix → healed in 1 round, verify PASS');
-
-  // v1.1 scale: fm_bulk tiny (limit 2 resources, 2 languages)
-  const bulkDir = pathx.join(require('os').tmpdir(), 'fm-bulk-' + Date.now());
-  const bulk = await call('fm_bulk', { outDir: bulkDir, languages: ['python', 'javascript'], limit: 2 });
-  assert(bulk.parsed && bulk.parsed.ok === true && bulk.parsed.lines > 1000 && bulk.parsed.parallel === 2, 'fm_bulk → generated lines in parallel');
 
   await call('fm_cancel', { root });
   // unknown tool → isError

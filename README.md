@@ -11,7 +11,7 @@ fm_plan  →  fm_run  →  fm_wait  →  fm_verify
              all at once)   collect)      syntax)
 ```
 
-## v1.1.0 — permanent fixes after real-world use + million-line mode
+## v1.1.0 — permanent fixes after real-world use
 
 | Problem seen in v1.0 | Permanent fix (v1.1) |
 | --- | --- |
@@ -22,13 +22,7 @@ fm_plan  →  fm_run  →  fm_wait  →  fm_verify
 | MCP entry vanished when the app rewrote `opencode.json` | `scripts/register-mcp.cjs` (idempotent, backs up) + `scripts/mcp-guard.cjs` (watches the config every 5 s, re-registers `foldermesh` if dropped; log `~/.foldermesh/mcp-guard.log`) |
 | Server could die silently | `uncaughtException` / `unhandledRejection` → logged to `~/.foldermesh/server-error.log`, server keeps running |
 
-**1M-line mode — `fm_bulk`** (tool, or `npm run bulk -- <outDir>`): deterministic spec-driven codegen — 770 resources × 12 operations = 9,240 endpoints × **12 languages** (JS, TS, Python, Go, Java, C#, PHP, Ruby, Rust, Kotlin, Swift, Dart), **one child process per language in parallel**.
-
-Measured on this machine (27 Dec 2026): **1,498,892 lines · 9,278 files · 7.824 s wall** (12 parallel) = 191,576 lines/s ≈ 11.49M lines/min.
-
-Math: baseline 1,000,000 lines = 1 hour (3600 s); at 50× → `3600 / 50 = 72 s` (1.2 min). Our bulk run generated the equivalent of 1.5M lines in 7.8 s → **≈690× the 1-hour baseline** (≈5.2 s per 1M lines, ~13.8× faster than the 50× target).
-
-Tools now: **10** — `fm_plan`, `fm_run`, `fm_wait`, `fm_status`, `fm_verify`, `fm_fix`, `fm_bulk`, `fm_cancel`, `fm_health`, `fm_guide`.
+Tools: **9** — `fm_plan`, `fm_run`, `fm_wait`, `fm_status`, `fm_verify`, `fm_fix`, `fm_cancel`, `fm_health`, `fm_guide`.
 
 ## Why
 
@@ -76,7 +70,7 @@ Auto-detected from env — **first key present wins**:
 Overrides: `FM_MODEL`, `FM_FALLBACK_MODELS` (comma list), `FM_TIMEOUT_MS` (default 120000), `FM_MAX_TOKENS` (default 6000 per worker call), `FM_PROVIDER`.
 Secrets are never printed; `fm_health` only reports `keyPresent: true/false`.
 
-## MCP tools (8)
+## MCP tools (9)
 
 | Tool | What it does |
 | --- | --- |
@@ -85,6 +79,7 @@ Secrets are never printed; `fm_health` only reports `keyPresent: true/false`.
 | `fm_wait` | Blocks until every worker has exited (auto-close) or timeout; returns per-folder status, files, bytes, wall time, counts. |
 | `fm_status` | Live snapshot of the current/latest run (counts, pids, elapsed ms, files). |
 | `fm_verify` | Gates: **coverage** (every planned folder done with ≥1 file) · **ownership** (files only in their own folder; cross-folder writes rejected) · **files** (exist on disk, non-empty) · **syntax** (`node --check` for JS, `JSON.parse` for JSON). |
+| `fm_fix` | Auto-heal: re-verify, attribute issues to folders, re-run ONLY those with feedback, re-verify (≤ `maxRounds`). |
 | `fm_cancel` | Kill an active run (workers marked cancelled). |
 | `fm_health` | Provider/model detected, worker script present, node version, plan/last run for a root. |
 | `fm_guide` | The always-on usage contract text. |

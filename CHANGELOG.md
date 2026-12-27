@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — fm_bulk removed
+
+- Removed the `fm_bulk` tool and its implementation: `src/bulk.cjs` + `src/codegen/` + MCP tool entry/guide line + `npm run bulk` script.
+- Removed its tests: selftest section `[K] bulk codegen` (4 checks) and the `fm_bulk` check in `scripts/mcp-smoke.cjs` (tools/list now asserts 9 tools).
+- Parallel folder-worker tools are unchanged: `fm_plan`, `fm_run`, `fm_wait`, `fm_status`, `fm_verify`, `fm_fix`, `fm_cancel`, `fm_health`, `fm_guide` (9 tools).
+
 ## 1.1.0 — 2026-12-27 (permanent fixes + million-line mode)
 
 Problems found while using v1.0.0 on a real multi-folder project, and the permanent fixes:

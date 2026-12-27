@@ -1,7 +1,7 @@
 'use strict';
 /**
  * foldermesh/server.cjs — MCP (stdio) server exposing the parallel folder-worker engine.
- * Tools: fm_plan, fm_run, fm_wait, fm_status, fm_verify, fm_cancel, fm_health, fm_guide
+ * Tools: fm_plan, fm_run, fm_wait, fm_status, fm_verify, fm_fix, fm_cancel, fm_health, fm_guide
  * Protocol: JSON-RPC 2.0 over stdin/stdout, one JSON object per line (MCP stdio transport).
  */
 const path = require('path');
@@ -11,7 +11,6 @@ const llm = require('./llm.cjs');
 const PL = require('./planner.cjs');
 const runner = require('./runner.cjs');
 const { verifyRun } = require('./verify.cjs');
-const { generateBulk, ALL_LANGS } = require('./bulk.cjs');
 const os = require('os');
 
 // Crash-safety: never die silently; log and keep serving.
@@ -37,7 +36,6 @@ const GUIDE = [
   '3) fm_wait   { root, timeoutMs? }             — blocks until every worker has exited (auto-close) and returns per-folder results + file list.',
   '4) fm_verify { root }                         — gates: whole-project folder coverage, ownership, files on disk, language-aware syntax (JS node --check, JSON parse, Python py_compile, Rust rustc --emit=metadata, shell bash -n) and relative references (missing require/import). PASS = safe to continue.',
   '5) fm_fix    { root, maxRounds? }             — AUTO-HEAL: re-verify, find failed folders from the issues, re-run ONLY those workers with the verification feedback injected into their prompt, then re-verify. Loops up to maxRounds (default 2).',
-  '6) fm_bulk   { outDir, languages?, limit? }   — SCALE: deterministic spec-driven codegen (770 resources x 12 ops x 12 languages ≈ 1.2M lines) with ONE child process per language, all in parallel. Runs in seconds; prints {wallMs, lines, linesPerSecond, perLanguage}. Use this whenever the task asks for 100k+ lines of real code.',
   'WORKERS (v1.1): replies that hit the token limit are CONTINUED in follow-up rounds (no more truncated files); every worker sees the list of existing project files + the shared contract; broken JS/JSON/Python/Rust files are rejected before writing.',
   '',
   'NOTES:',
@@ -138,19 +136,6 @@ const TOOLS = [
     },
   },
   {
-    name: 'fm_bulk',
-    description: 'foldermesh SCALE-CODEGEN — write hundreds of thousands / millions of lines of REAL spec-driven code in one call: generates 12 client SDKs (JS, TS, Python, Go, Java, C#, PHP, Ruby, Rust, Kotlin, Swift, Dart) for 770 resources x 12 operations (9,240 endpoints) with one child process per language in parallel. Use whenever the task asks for large-scale code generation (100k+ lines), multi-language SDKs, or "1M lines fast".',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        outDir: { type: 'string', description: 'output project directory (sdk/<lang>/** and spec/openapi.json are written here)' },
-        languages: { type: 'array', items: { type: 'string' }, description: 'subset of languages (default: all 12)' },
-        limit: { type: 'integer', description: 'limit number of resources (default 0 = all 770; use e.g. 5 for a quick test)' },
-      },
-      required: ['outDir'],
-    },
-  },
-  {
     name: 'fm_guide',
     description: 'foldermesh — the always-on usage contract (when and how to use the parallel folder workers). Read this once if unsure.',
     inputSchema: { type: 'object', properties: {} },
@@ -243,10 +228,6 @@ async function callTool(name, args = {}) {
       return json({ ...v, next: v.passed ? 'PASS — run complete; continue project wiring/tests' : 'FAIL — fix issues then fm_run { root, only: [failed folders] }' });
     }
     case 'fm_cancel': return json(runner.cancelRun(args.root, args.runId));
-    case 'fm_bulk': {
-      const out = await generateBulk({ outDir: args.outDir, languages: args.languages, limit: args.limit });
-      return json(out);
-    }
     case 'fm_fix': return await fixRun(args);
     default: return { text: JSON.stringify({ error: `unknown tool: ${name}` }), isError: true };
   }

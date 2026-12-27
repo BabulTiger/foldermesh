@@ -151,20 +151,6 @@ function tmp(tag) { return fs.mkdtempSync(path.join(os.tmpdir(), `foldermesh-${t
   const resH = await runner.waitRun(rootH, snapH.runId, 8000);
   check('cancel: all workers end cancelled', resH.counts.cancelled === 4 && resH.counts.done === 0, JSON.stringify(resH.counts));
 
-  /* K. bulk codegen (scale) */
-  console.log('\n[K] bulk codegen (scale: spec -> multi-language SDK)');
-  {
-    const { generateBulk } = require('../src/bulk.cjs');
-    const bulkT = path.join(os.tmpdir(), 'fm-bulk-selftest-' + Date.now());
-    const bulkRes = await generateBulk({ outDir: bulkT, languages: ['python', 'javascript'], limit: 3 });
-    check('bulk: ok, 2 languages in parallel', bulkRes.ok === true && bulkRes.languages.length === 2 && bulkRes.parallel === 2 && bulkRes.lines > 2000, `lines=${bulkRes.lines} wall=${bulkRes.wallMs}ms`);
-    check('bulk: files on disk', fs.existsSync(path.join(bulkT, 'sdk', 'python', 'omnistack', 'client.py')) && fs.existsSync(path.join(bulkT, 'sdk', 'javascript', 'client.js')) && fs.existsSync(path.join(bulkT, 'spec', 'openapi.json')));
-    const pyc = spawnSync('python', ['-m', 'py_compile', path.join(bulkT, 'sdk', 'python', 'omnistack', 'client.py')], { encoding: 'utf8' });
-    check('bulk: generated Python client compiles', pyc.status === 0);
-    const jsc = spawnSync(process.execPath, ['--check', path.join(bulkT, 'sdk', 'javascript', 'client.js')], { encoding: 'utf8' });
-    check('bulk: generated JavaScript client syntax OK', jsc.status === 0);
-  }
-
   /* I. MCP stdio roundtrip */
   console.log('\n[I] MCP stdio roundtrip (spawn server, JSON-RPC)');
   const rootI = tmp('mcp');
