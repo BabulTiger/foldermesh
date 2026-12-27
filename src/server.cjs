@@ -25,7 +25,7 @@ function logErr(kind, err) {
 process.on('uncaughtException', (e) => logErr('uncaughtException', e));
 process.on('unhandledRejection', (e) => logErr('unhandledRejection', e));
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const GUIDE = [
   'foldermesh — parallel folder workers, ALWAYS-ON for multi-folder coding.',
   '',
