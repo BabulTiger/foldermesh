@@ -123,6 +123,8 @@ function buildPrompt() {
     `Project goal: ${job.goal || '(not given)'}`,
     job.spec ? `Project spec:\n${String(job.spec).slice(0, 6000)}` : '',
     job.contract ? `SHARED CONTRACT — every folder must follow these exact interfaces (exports, signatures, paths, formats). Do not invent different names:\n${String(job.contract).slice(0, 4000)}` : '',
+    job.existingFiles && job.existingFiles.length ? `Existing files already in the project (import them with correct relative paths; do NOT rewrite them):\n${job.existingFiles.slice(0, 150).join('\n')}` : '',
+    job.feedback ? `VERIFICATION FEEDBACK from the previous attempt — fix these issues and rewrite the affected files completely and correctly:\n${String(job.feedback).slice(0, 1500)}` : '',
     `Your folder: ${folderRel}`,
     `Folder brief: ${job.brief}`,
     'Produce the files now using the ===FILE: ...=== / ===END=== format.',
@@ -135,42 +137,51 @@ function buildPrompt() {
 
 async function runApi() {
   const maxFiles = U.clampInt(job.maxFiles, 1, 12, 8);
-  let lastErr = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const written = [];
+  const allViolations = [];
+  const seenPaths = new Set();
+  let lastErr = null, lastModel = null, lastUsage = null, lastReplyText = '';
+  const messages = buildPrompt();
+  const MAX_ROUNDS = 4;
+
+  for (let round = 0; round < MAX_ROUNDS; round++) {
     try {
-      emit('log', { message: `calling model (attempt ${attempt + 1})` });
-      const messages = buildPrompt();
-      if (attempt > 0) messages.push({ role: 'user', content: 'IMPORTANT: your previous reply was truncated or had invalid files. Now write FEWER, SMALLER files (2-3 files, each under ~80 lines, complete and syntactically valid). Reply ONLY with ===FILE: path=== ... ===END=== blocks, no markdown fences, no prose.' });
+      emit('log', { message: `calling model (round ${round + 1}/${MAX_ROUNDS})` });
+      if (round > 0) {
+        messages.push({ role: 'assistant', content: lastReplyText });
+        messages.push({ role: 'user', content: `Continue with the NEXT file(s) only — do NOT repeat already-written paths: ${[...seenPaths].join(', ') || '(none yet)'}. Same ===FILE: path=== ... ===END=== format; at most 1-2 files this round, each complete and syntactically valid. If nothing is left, reply exactly: DONE` });
+      }
       const reply = await llm.chat(messages, { model: job.model, maxTokens: U.clampInt(job.maxTokens, 500, 16000, 6000), timeoutMs: Number(job.timeoutMs || 120000), retries: 1 });
+      lastModel = reply.model; lastUsage = reply.usage || lastUsage; lastReplyText = reply.text;
       const truncated = reply.finishReason === 'length';
-      if (truncated) emit('log', { message: 'model hit the token limit (finish_reason=length) — output may be cut' });
+      if (truncated) emit('log', { message: 'finish_reason=length — reply will be continued in the next round if needed' });
+      if (/^\s*DONE\s*$/i.test(String(reply.text || '').trim())) break;
       let entries = parseFileBlocks(reply.text);
-      if (!entries.length) {
-        // tolerate fenced output: try to pull fenced blocks with a filename hint line above them
+      if (!entries.length && round === 0) {
+        // tolerate fenced output: treat the whole reply as a single README-style block
         entries = parseFileBlocks('===FILE: README.md===\n' + reply.text.replace(/```[a-zA-Z0-9]*\n?/g, '').trim() + '\n===END===');
       }
-      if (entries.length > maxFiles) entries = entries.slice(0, maxFiles);
-      if (!entries.length) { lastErr = new Error('model returned no parsable ===FILE:...=== blocks'); emit('log', { message: lastErr.message }); continue; }
+      entries = entries.filter((e) => !seenPaths.has(String(e.path).trim()));
+      const remaining = Math.max(0, maxFiles - written.length);
+      if (entries.length > remaining) entries = entries.slice(0, remaining);
+      for (const e of entries) seenPaths.add(String(e.path).trim());
       const { files, violations } = writeFiles(entries);
-      if (!files.length) {
-        lastErr = new Error((truncated ? 'output was truncated and ' : '') + 'no valid files written; violations: ' + violations.join('; '));
-        emit('log', { message: lastErr.message.slice(0, 300) });
-        continue;
-      }
-      if (truncated && attempt === 0) {
-        // files validated so far are safe, but the last file may have been cut — retry once for a complete version
-        lastErr = new Error('output truncated (finish_reason=length)');
-        emit('log', { message: 'truncated reply — retrying once for a complete, smaller version' });
-        continue;
-      }
-      finish({ ok: true, mode: 'api', model: reply.model, usage: reply.usage || null, truncated, files, violations });
-      return;
+      written.push(...files); allViolations.push(...violations);
+      if (!files.length && !violations.length) lastErr = new Error('model returned no parsable ===FILE:...=== blocks');
+      if (!truncated && written.length) break;   // complete reply → done
+      if (written.length >= maxFiles) break;      // enough files
+      // truncated (or nothing usable yet) → loop continues for the next chunk
     } catch (e) {
       lastErr = e;
-      emit('log', { message: 'attempt failed: ' + String(e.message || e).slice(0, 300) });
+      emit('log', { message: 'round failed: ' + String(e.message || e).slice(0, 300) });
     }
   }
-  finish({ ok: false, mode: 'api', files: [], error: lastErr ? String(lastErr.message || lastErr).slice(0, 600) : 'unknown failure' });
+
+  if (!written.length) {
+    finish({ ok: false, mode: 'api', files: [], error: lastErr ? String(lastErr.message || lastErr).slice(0, 600) : 'no files produced' });
+    return;
+  }
+  finish({ ok: true, mode: 'api', model: lastModel, usage: lastUsage, files: written, violations: allViolations });
 }
 
 (async () => {

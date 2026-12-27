@@ -1,7 +1,7 @@
 {
   "name": "foldermesh-mcp",
-  "version": "1.0.0",
-  "description": "foldermesh — parallel folder-worker MCP server: give every project folder its own worker agent, all folders built at the same time in the same chat, each worker exits when its folder is done. Zero dependencies.",
+  "version": "1.1.0",
+  "description": "foldermesh — parallel folder-worker MCP server with language-aware verify gates, auto-heal (fm_fix) and million-line bulk codegen (fm_bulk)",
   "license": "MIT",
   "author": "babultiger",
   "type": "commonjs",
@@ -25,6 +25,9 @@
     "test": "node scripts/selftest.cjs",
     "smoke": "node scripts/mcp-smoke.cjs",
     "demo": "node scripts/demo.cjs",
+    "bulk": "node -e \"require('./src/bulk.cjs').generateBulk({outDir: process.argv[1] || './bulk-out'}).then(r=>{console.log(JSON.stringify({wallMs:r.wallMs,lines:r.lines,files:r.files,linesPerSecond:r.linesPerSecond}));process.exit(r.ok?0:1)})\"",
+    "register": "node scripts/register-mcp.cjs",
+    "guard": "node scripts/mcp-guard.cjs",
     "verify": "node scripts/selftest.cjs --full"
   },
   "engines": {

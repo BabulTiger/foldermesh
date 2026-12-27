@@ -104,6 +104,27 @@ function tmp(tag) { return fs.mkdtempSync(path.join(os.tmpdir(), `foldermesh-${t
   const vFixed = verifyRun({ root: rootC });
   check('verify: PASS again after fix', vFixed.passed === true);
 
+  // v1.1 new gates: python syntax, rust syntax, missing relative reference
+  fs.writeFileSync(path.join(rootC, 'docs', 'broken.py'), 'def broken(:\n    pass\n', 'utf8');
+  const vPy = verifyRun({ root: rootC });
+  check('verify v1.1: FAILS on broken Python (py_compile gate)', vPy.passed === false && vPy.issues.some((i) => i.startsWith('syntax(python): docs/broken.py')));
+  fs.unlinkSync(path.join(rootC, 'docs', 'broken.py'));
+  const hasRustc = spawnSync('rustc', ['--version'], { encoding: 'utf8', timeout: 15000 }).status === 0;
+  if (hasRustc) {
+    fs.writeFileSync(path.join(rootC, 'docs', 'broken.rs'), 'fn main() { let x = ; }\n', 'utf8');
+    const vRs = verifyRun({ root: rootC });
+    check('verify v1.1: FAILS on broken Rust (rustc gate)', vRs.gates.syntax.passed === false && vRs.issues.some((i) => i.startsWith('syntax(rust): docs/broken.rs')));
+    fs.unlinkSync(path.join(rootC, 'docs', 'broken.rs'));
+  } else {
+    console.log('  SKIP  verify v1.1: rust gate (rustc not installed on this machine)');
+  }
+  fs.writeFileSync(path.join(rootC, 'docs', 'refs.js'), "const x = require('./does-not-exist.js');\nmodule.exports = x;\n", 'utf8');
+  const vRef = verifyRun({ root: rootC });
+  check('verify v1.1: FAILS on missing relative require (reference gate)', vRef.passed === false && vRef.gates.references.passed === false && vRef.issues.some((i) => i.startsWith('missing-reference: docs/refs.js')));
+  fs.unlinkSync(path.join(rootC, 'docs', 'refs.js'));
+  const vClean = verifyRun({ root: rootC });
+  check('verify v1.1: PASS again after removing bad files', vClean.passed === true);
+
   /* F. partial re-run */
   console.log('\n[F] partial re-run (only[])');
   const snapF = runner.startRun({ root: rootC, worker: 'mock', delayMs: 50, only: ['docs'] });
@@ -129,6 +150,20 @@ function tmp(tag) { return fs.mkdtempSync(path.join(os.tmpdir(), `foldermesh-${t
   runner.cancelRun(rootH, snapH.runId);
   const resH = await runner.waitRun(rootH, snapH.runId, 8000);
   check('cancel: all workers end cancelled', resH.counts.cancelled === 4 && resH.counts.done === 0, JSON.stringify(resH.counts));
+
+  /* K. bulk codegen (scale) */
+  console.log('\n[K] bulk codegen (scale: spec -> multi-language SDK)');
+  {
+    const { generateBulk } = require('../src/bulk.cjs');
+    const bulkT = path.join(os.tmpdir(), 'fm-bulk-selftest-' + Date.now());
+    const bulkRes = await generateBulk({ outDir: bulkT, languages: ['python', 'javascript'], limit: 3 });
+    check('bulk: ok, 2 languages in parallel', bulkRes.ok === true && bulkRes.languages.length === 2 && bulkRes.parallel === 2 && bulkRes.lines > 2000, `lines=${bulkRes.lines} wall=${bulkRes.wallMs}ms`);
+    check('bulk: files on disk', fs.existsSync(path.join(bulkT, 'sdk', 'python', 'omnistack', 'client.py')) && fs.existsSync(path.join(bulkT, 'sdk', 'javascript', 'client.js')) && fs.existsSync(path.join(bulkT, 'spec', 'openapi.json')));
+    const pyc = spawnSync('python', ['-m', 'py_compile', path.join(bulkT, 'sdk', 'python', 'omnistack', 'client.py')], { encoding: 'utf8' });
+    check('bulk: generated Python client compiles', pyc.status === 0);
+    const jsc = spawnSync(process.execPath, ['--check', path.join(bulkT, 'sdk', 'javascript', 'client.js')], { encoding: 'utf8' });
+    check('bulk: generated JavaScript client syntax OK', jsc.status === 0);
+  }
 
   /* I. MCP stdio roundtrip */
   console.log('\n[I] MCP stdio roundtrip (spawn server, JSON-RPC)');

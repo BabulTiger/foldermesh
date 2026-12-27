@@ -18,6 +18,23 @@ function runsDir(root) { return path.join(fmDir(root), 'runs'); }
 function latestPointer(root) { return path.join(fmDir(root), 'latest-run.json'); }
 function slugOf(folder) { return folder.replace(/[\\/]+/g, '__'); }
 
+/** Existing project files (relative paths) shared with every worker so its imports line up with reality. */
+function listExistingFiles(root, max = 300) {
+  const out = [];
+  const skip = new Set(['.foldermesh', 'node_modules', '.git', 'dist', 'build', '__pycache__', '.pytest_cache', 'sdk', 'research', 'data']);
+  (function walk(dir, rel) {
+    if (out.length >= max) return;
+    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (out.length >= max) return;
+      const r = rel ? rel + '/' + e.name : e.name;
+      if (e.isDirectory()) { if (!skip.has(e.name)) walk(path.join(dir, e.name), r); }
+      else out.push(r);
+    }
+  })(root, '');
+  return out;
+}
+
 function snapshot(run) {
   const s = run.state;
   const terminal = ['done', 'failed', 'timeout', 'cancelled'];
@@ -60,7 +77,8 @@ function spawnWorker(run, w) {
   const jobFile = path.join(run.dir, 'jobs', `${w.slug}.job.json`);
   const job = {
     runId: run.state.runId, runDir: run.dir, root: run.state.root, folder: w.folder, brief: w.brief,
-    goal: run.state.goal, spec: run.state.spec || null, contract: run.state.contract || '', mode: run.state.workerMode, model: run.state.model || undefined,
+    goal: run.state.goal, spec: run.state.spec || null, contract: run.state.contract || '', feedback: run.state.feedback || '',
+    existingFiles: run.state.existingFiles || [], mode: run.state.workerMode, model: run.state.model || undefined,
     maxFiles: run.state.maxFiles, timeoutMs: run.state.timeoutMs, delayMs: w.delayMs,
   };
   U.writeJsonAtomic(jobFile, job);
@@ -154,7 +172,9 @@ function startRun(opts = {}) {
   const parallel = U.clampInt(opts.parallel, 1, 64, Math.max(1, folders.length));
   const timeoutMs = U.clampInt(opts.timeoutMs, 1000, 3600000, workerMode === 'mock' ? 20000 : 180000);
   const state = {
-    runId, root, goal: plan.goal || '', spec: opts.spec || '', contract: String(opts.contract || plan.contract || '').trim(), workerMode, model: opts.model || null, parallel, timeoutMs,
+    runId, root, goal: plan.goal || '', spec: opts.spec || '', contract: String(opts.contract || plan.contract || '').trim(),
+    feedback: String(opts.feedback || '').trim(), existingFiles: listExistingFiles(root),
+    workerMode, model: opts.model || null, parallel, timeoutMs,
     maxFiles: U.clampInt(opts.maxFiles, 1, 12, 8),
     startedAt: U.nowIso(), finishedAt: null, status: 'running', ok: null,
     workers: folders.map((f) => ({

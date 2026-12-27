@@ -11,6 +11,25 @@ fm_plan  →  fm_run  →  fm_wait  →  fm_verify
              all at once)   collect)      syntax)
 ```
 
+## v1.1.0 — permanent fixes after real-world use + million-line mode
+
+| Problem seen in v1.0 | Permanent fix (v1.1) |
+| --- | --- |
+| Worker output cut at token limit (truncated files) | **continuation loop**: `finish_reason=length` → next round writes only the NEXT files (dedup, ≤4 rounds, `maxFiles` respected); broken files rejected pre-write |
+| Worker referenced files that didn't exist (`require('../lib/health')`) | **`existingFiles`** (list of real project files) added to every worker prompt + new **references** verify gate (`require('./x')`, Python `from .x import` missing → FAIL) |
+| Syntax gate only checked JS/JSON (Python/Rust errors slipped) | language-aware **syntax gate**: JS `node --check`, JSON parse, Python `py_compile`, Rust `rustc --emit=metadata`, shell `bash -n`; verifies **whole project on disk**, not just the last run record |
+| No automatic recovery | new tool **`fm_fix`** — verify → attribute issues to folders → re-run only those workers with **feedback** in the prompt → re-verify (≤ `maxRounds`, default 2) |
+| MCP entry vanished when the app rewrote `opencode.json` | `scripts/register-mcp.cjs` (idempotent, backs up) + `scripts/mcp-guard.cjs` (watches the config every 5 s, re-registers `foldermesh` if dropped; log `~/.foldermesh/mcp-guard.log`) |
+| Server could die silently | `uncaughtException` / `unhandledRejection` → logged to `~/.foldermesh/server-error.log`, server keeps running |
+
+**1M-line mode — `fm_bulk`** (tool, or `npm run bulk -- <outDir>`): deterministic spec-driven codegen — 770 resources × 12 operations = 9,240 endpoints × **12 languages** (JS, TS, Python, Go, Java, C#, PHP, Ruby, Rust, Kotlin, Swift, Dart), **one child process per language in parallel**.
+
+Measured on this machine (27 Dec 2026): **1,498,892 lines · 9,278 files · 7.824 s wall** (12 parallel) = 191,576 lines/s ≈ 11.49M lines/min.
+
+Math: baseline 1,000,000 lines = 1 hour (3600 s); at 50× → `3600 / 50 = 72 s` (1.2 min). Our bulk run generated the equivalent of 1.5M lines in 7.8 s → **≈690× the 1-hour baseline** (≈5.2 s per 1M lines, ~13.8× faster than the 50× target).
+
+Tools now: **10** — `fm_plan`, `fm_run`, `fm_wait`, `fm_status`, `fm_verify`, `fm_fix`, `fm_bulk`, `fm_cancel`, `fm_health`, `fm_guide`.
+
 ## Why
 
 A single agent writes folders one after another: 20 folders = 20 sequential writing passes. **foldermesh gives every folder its own worker process at the same time** — no manual sub-agent launching, no waiting for folder A before folder B starts. Workers own exactly one folder, cannot write outside it, and close themselves as soon as the folder is done.

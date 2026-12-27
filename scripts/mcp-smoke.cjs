@@ -41,7 +41,7 @@ const assert = (cond, msg) => { if (!cond) { console.error('SMOKE FAIL:', msg); 
 
   const list = await rpc('tools/list', {});
   const names = (list.result.tools || []).map((t) => t.name);
-  assert(names.length === 8 && ['fm_plan', 'fm_run', 'fm_wait', 'fm_verify', 'fm_status', 'fm_cancel', 'fm_health', 'fm_guide'].every((n) => names.includes(n)), 'tools/list → 8 foldermesh tools');
+  assert(names.length === 10 && ['fm_plan', 'fm_run', 'fm_wait', 'fm_verify', 'fm_status', 'fm_cancel', 'fm_health', 'fm_guide', 'fm_fix', 'fm_bulk'].every((n) => names.includes(n)), 'tools/list → 10 foldermesh tools');
 
   const g = await call('fm_guide', {});
   assert(g.text.includes('ALWAYS-ON') && g.text.includes('fm_verify'), 'fm_guide returns always-on contract');
@@ -63,6 +63,19 @@ const assert = (cond, msg) => { if (!cond) { console.error('SMOKE FAIL:', msg); 
 
   const ver = await call('fm_verify', { root });
   assert(ver.parsed && ver.parsed.passed === true, 'fm_verify → PASS');
+
+  // v1.1 gates: break a generated JS file, verify must FAIL, fm_fix (mock worker) must heal it
+  const fsx = require('fs'); const pathx = require('path');
+  fsx.writeFileSync(pathx.join(root, 'src/api/index.js'), 'function broken( { return ;', 'utf8');
+  const verBad = await call('fm_verify', { root });
+  assert(verBad.parsed && verBad.parsed.passed === false && verBad.parsed.gates.syntax.passed === false, 'fm_verify → FAIL on broken JS (negative)');
+  const fix = await call('fm_fix', { root, worker: 'mock', maxRounds: 1, waitMs: 15000 });
+  assert(fix.parsed && fix.parsed.passed === true && fix.parsed.rounds === 1, 'fm_fix → healed in 1 round, verify PASS');
+
+  // v1.1 scale: fm_bulk tiny (limit 2 resources, 2 languages)
+  const bulkDir = pathx.join(require('os').tmpdir(), 'fm-bulk-' + Date.now());
+  const bulk = await call('fm_bulk', { outDir: bulkDir, languages: ['python', 'javascript'], limit: 2 });
+  assert(bulk.parsed && bulk.parsed.ok === true && bulk.parsed.lines > 1000 && bulk.parsed.parallel === 2, 'fm_bulk → generated lines in parallel');
 
   await call('fm_cancel', { root });
   // unknown tool → isError
